@@ -17,6 +17,7 @@ type TicketPayload struct {
 	Nickname  string `json:"nickname"`
 	RoomID    string `json:"room_id"`
 	Role      string `json:"role"` // "host" | "member"
+	HeroID    string `json:"hero_id"`
 	SkinID    string `json:"skin_id"`
 	PetID     string `json:"pet_id"`
 	ExpiresAt int64  `json:"expires_at"`
@@ -143,7 +144,7 @@ type CreateRoomResponse struct {
 }
 
 type ClientInput struct {
-	Type        string  `json:"type"` // "input" | "ping" | "switch_weapon" | "shop_buy" | "shop_reroll" | "shop_seal" | "use_altar" | "next_room" | "auto_aim"
+	Type        string  `json:"type"` // "input" | "ping" | "switch_weapon" | "shop_buy" | "shop_reroll" | "shop_seal" | "shop_skip" | "use_altar" | "use_blank" | "flip_table" | "open_chest" | "select_hero" | "next_room" | "auto_aim"
 	Seq         int64   `json:"seq"`
 	MoveX       float64 `json:"move_x"`
 	MoveY       float64 `json:"move_y"`
@@ -155,6 +156,7 @@ type ClientInput struct {
 	WeaponIndex int     `json:"weapon_index"`
 	ShopItemID  string  `json:"shop_item_id"`
 	SealRelicID string  `json:"seal_relic_id"`
+	HeroID      string  `json:"hero_id"`
 	AutoAim     bool    `json:"auto_aim"`
 }
 
@@ -180,8 +182,13 @@ type PlayerView struct {
 	RescueProgress    float64  `json:"rescue_progress"`
 	Connected         bool     `json:"connected"`
 	AutoAim           bool     `json:"auto_aim"`
+	HeroID            string   `json:"hero_id"`
 	SkinID            string   `json:"skin_id"`
 	PetID             string   `json:"pet_id"`
+	Blanks            int      `json:"blanks"`
+	Keys              int      `json:"keys"`
+	ActiveSynergy     string   `json:"active_synergy"`
+	ShopDiscount      float64  `json:"shop_discount"`
 	Relics            []string `json:"relics"`
 	Kills             int      `json:"kills"`
 	Coins             int      `json:"coins"`
@@ -216,10 +223,12 @@ type BulletView struct {
 
 type PropView struct {
 	ID     string  `json:"id"`
-	Kind   string  `json:"kind"` // "pillar" | "firecracker_barrel" | "hazard_zone" | "portal" | "spirit_shop" | "fortune_altar"
+	Kind   string  `json:"kind"` // "pillar" | "firecracker_barrel" | "hazard_zone" | "portal" | "spirit_shop" | "fortune_altar" | "table_up" | "table_flipped" | "chest_closed" | "chest_open" | "pickup_heart" | "pickup_armor" | "pickup_key" | "pickup_blank" | "pickup_upgrade"
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 	Radius float64 `json:"radius"`
+	HP     float64 `json:"hp"`
+	MaxHP  float64 `json:"max_hp"`
 	Active bool    `json:"active"`
 }
 
@@ -245,6 +254,7 @@ type RoomSnapshot struct {
 	Type           string            `json:"type"` // "snapshot"
 	RoomID         string            `json:"room_id"`
 	RoomName       string            `json:"room_name"`
+	FloorBgKey     string            `json:"floor_bg_key"`
 	TemplateCode   string            `json:"template_code"`
 	Tick           int64             `json:"tick"`
 	Wave           int               `json:"wave"`

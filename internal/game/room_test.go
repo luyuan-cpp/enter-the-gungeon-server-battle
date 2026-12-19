@@ -138,3 +138,101 @@ func TestFiveRoomIntermissionSpiritShopAutoAimAndBossPhases(t *testing.T) {
 		t.Fatalf("expected boss phase 3 at 20%% HP, got %d", boss.BossPhase)
 	}
 }
+
+func TestEtGAlignedBlankTableFlipChestPickupsHeroesAndSynergies(t *testing.T) {
+	rm := NewRoom("room_etg", protocol.CreateRoomRequest{
+		HostAccountID: "p1",
+		MaxPlayers:    4,
+		Template:      protocol.DefaultTemplate(),
+	}, nil, nil)
+
+	// 1) Hero choice: thunder_master starts with 3 blanks & zixiao_thunder_rod
+	p1, err := rm.JoinOrReconnect(protocol.TicketPayload{
+		AccountID: "p1", Nickname: "雷法天师", HeroID: "thunder_master",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.HeroID != "thunder_master" || p1.Blanks != 3 || WeaponCatalog[p1.WeaponIdx].ID != "zixiao_thunder_rod" {
+		t.Fatalf("unexpected hero init: hero=%s blanks=%d weapon=%s", p1.HeroID, p1.Blanks, WeaponCatalog[p1.WeaponIdx].ID)
+	}
+
+	// 2) Table Flip blocks enemy bullets & takes durability damage
+	p1.X, p1.Y = -3.2, -3.5
+	rm.ApplyInput("p1", protocol.ClientInput{Type: "flip_table"})
+	var flipped *PropEntity
+	for _, pr := range rm.Props {
+		if pr.Kind == "table_flipped" {
+			flipped = pr
+			break
+		}
+	}
+	if flipped == nil {
+		t.Fatal("expected table_left to flip into table_flipped cover")
+	}
+	rm.Bullets = append(rm.Bullets, &BulletEntity{
+		ID: "be_test", OwnerType: "enemy", X: flipped.X, Y: flipped.Y, VX: 0, VY: -1, Damage: 20, TTL: 2,
+	})
+	rm.Step(TickDT, time.Now())
+	if flipped.HP >= 90 {
+		t.Fatalf("expected flipped table to absorb enemy bullet, hp=%.1f", flipped.HP)
+	}
+
+	// 3) Blank clears all enemy bullets on screen
+	rm.Bullets = append(rm.Bullets,
+		&BulletEntity{ID: "be_1", OwnerType: "enemy", X: 1, Y: 1, VX: 1, VY: 0, Damage: 10, TTL: 2},
+		&BulletEntity{ID: "be_2", OwnerType: "enemy", X: -1, Y: 2, VX: -1, VY: 0, Damage: 10, TTL: 2},
+		&BulletEntity{ID: "bp_1", OwnerType: "player", X: 0, Y: 0, VX: 0, VY: 1, Damage: 20, TTL: 2},
+	)
+	rm.ApplyInput("p1", protocol.ClientInput{Type: "use_blank"})
+	if p1.Blanks != 2 {
+		t.Fatalf("expected blanks decremented to 2, got %d", p1.Blanks)
+	}
+	for _, b := range rm.Bullets {
+		if b.OwnerType == "enemy" {
+			t.Fatalf("expected Blank to destroy all enemy bullets, still found %s", b.ID)
+		}
+	}
+
+	// 4) Clear room -> Treasure Chest + Shop Skip + Weapon x Relic Synergy
+	rm.Enemies = nil
+	rm.Step(TickDT, time.Now())
+	if rm.Phase != "intermission" {
+		t.Fatalf("expected intermission phase, got %s", rm.Phase)
+	}
+	keysBefore := p1.Keys
+	relicsBefore := len(p1.Relics)
+	rm.ApplyInput("p1", protocol.ClientInput{Type: "open_chest"})
+	if p1.Keys != keysBefore-1 || len(p1.Relics) <= relicsBefore {
+		t.Fatalf("expected chest opened consuming 1 key and granting relic: keys=%d relics=%d", p1.Keys, len(p1.Relics))
+	}
+	coinsBeforeSkip := p1.Coins
+	rm.ApplyInput("p1", protocol.ClientInput{Type: "shop_skip"})
+	if p1.Coins != coinsBeforeSkip+20 {
+		t.Fatalf("expected shop_skip +20 coins, got %d -> %d", coinsBeforeSkip, p1.Coins)
+	}
+
+	// 5) Weapon x Relic synergy activation
+	p1.Relics = append(p1.Relics, "synergy_amp")
+	snap := rm.Snapshot()
+	if snap.Players[0].ActiveSynergy == "" || snap.FloorBgKey == "" {
+		t.Fatalf("expected active weapon synergy and floor_bg_key in snapshot, got syn=%q bg=%q", snap.Players[0].ActiveSynergy, snap.FloorBgKey)
+	}
+
+	// 6) Floor 3 Mid-Boss Gilded Gatling Lion + unique floor BG
+	rm.spawnWaveLocked(3)
+	snap3 := rm.Snapshot()
+	if snap3.FloorBgKey != "ui/dungeon_f3_thunder_hall_bg.png" {
+		t.Fatalf("expected floor 3 bg key, got %s", snap3.FloorBgKey)
+	}
+	foundMidBoss := false
+	for _, e := range snap3.Enemies {
+		if e.Archetype == "gilded_gatling_lion" && e.IsBoss {
+			foundMidBoss = true
+		}
+	}
+	if !foundMidBoss {
+		t.Fatal("expected Floor-3 Mid-Boss gilded_gatling_lion")
+	}
+}

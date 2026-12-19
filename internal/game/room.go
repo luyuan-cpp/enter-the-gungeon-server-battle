@@ -73,14 +73,50 @@ var RelicPool = []RelicSpec{
 var RoomNames = []string{
 	"红灯笼前廊",
 	"招财铜钱库",
-	"紫霄符阵堂",
+	"紫霄符阵堂 · 金锣舞狮将",
 	"爆竹演武厅",
 	"镇宫大殿 · 年兽财神王",
+}
+
+var FloorBgKeys = []string{
+	"ui/dungeon_red_lantern_corridor_bg.png",
+	"ui/dungeon_f2_coin_vault_bg.png",
+	"ui/dungeon_f3_thunder_hall_bg.png",
+	"ui/dungeon_f4_firework_arena_bg.png",
+	"ui/dungeon_f5_boss_palace_bg.png",
+}
+
+type HeroSpec struct {
+	ID           string
+	Name         string
+	WeaponIdx    int
+	MaxHP        float64
+	StartShield  float64
+	StartBlanks  int
+	StartKeys    int
+	ShopDiscount float64
+	CoinMult     float64
+}
+
+var HeroCatalog = map[string]HeroSpec{
+	"daoist_gunner":  {ID: "daoist_gunner", Name: "灵铳道长", WeaponIdx: 0, MaxHP: 120, StartShield: 25, StartBlanks: 2, StartKeys: 1, ShopDiscount: 1.0, CoinMult: 1.0},
+	"coin_ranger":    {ID: "coin_ranger", Name: "铜钱侠女", WeaponIdx: 1, MaxHP: 115, StartShield: 0, StartBlanks: 2, StartKeys: 1, ShopDiscount: 0.85, CoinMult: 1.05},
+	"thunder_master": {ID: "thunder_master", Name: "雷法天师", WeaponIdx: 2, MaxHP: 115, StartShield: 10, StartBlanks: 3, StartKeys: 1, ShopDiscount: 1.0, CoinMult: 1.0},
+	"jade_archer":    {ID: "jade_archer", Name: "御宠道童", WeaponIdx: 3, MaxHP: 120, StartShield: 0, StartBlanks: 2, StartKeys: 2, ShopDiscount: 1.0, CoinMult: 1.20},
+}
+
+func resolveHeroSpec(heroID string, slot int) HeroSpec {
+	if h, ok := HeroCatalog[heroID]; ok {
+		return h
+	}
+	order := []string{"daoist_gunner", "coin_ranger", "thunder_master", "jade_archer"}
+	return HeroCatalog[order[slot%len(order)]]
 }
 
 type PlayerEntity struct {
 	AccountID              string
 	Nickname               string
+	HeroID                 string
 	SkinID                 string
 	PetID                  string
 	X, Y                   float64
@@ -88,6 +124,11 @@ type PlayerEntity struct {
 	FacingX, FacingY       float64
 	HP, MaxHP              float64
 	Shield                 float64
+	Blanks                 int
+	Keys                   int
+	ShopDiscount           float64
+	CoinMult               float64
+	ShopSkippedWave        int
 	WeaponIdx              int
 	WeaponTier             int // 1=凡, 2=灵, 3=仙, 4=祥瑞
 	AutoAim                bool
@@ -118,6 +159,7 @@ type EnemyEntity struct {
 	BossPhase       int
 	BossPatternCD   float64
 	BossSpiralAngle float64
+	CanSplit        bool
 	X, Y            float64
 	HP, MaxHP       float64
 	BaseSpeed       float64
@@ -140,9 +182,11 @@ type BulletEntity struct {
 
 type PropEntity struct {
 	ID     string
-	Kind   string // "pillar" | "firecracker_barrel" | "hazard_zone" | "portal" | "spirit_shop"
+	Kind   string // "pillar" | "firecracker_barrel" | "hazard_zone" | "portal" | "spirit_shop" | "fortune_altar" | "table_up" | "table_flipped" | "chest_closed" | "chest_open" | "pickup_heart" | "pickup_armor" | "pickup_key" | "pickup_blank" | "pickup_upgrade"
 	X, Y   float64
 	Radius float64
+	HP     float64
+	MaxHP  float64
 	Active bool
 	TTL    float64
 	Damage float64
@@ -227,11 +271,14 @@ func (r *Room) initArenaPropsLocked() {
 		{ID: "pillar_ne", Kind: "pillar", X: 7.5, Y: 4.0, Radius: 1.3, Active: true},
 		{ID: "pillar_sw", Kind: "pillar", X: -7.5, Y: -4.0, Radius: 1.3, Active: true},
 		{ID: "pillar_se", Kind: "pillar", X: 7.5, Y: -4.0, Radius: 1.3, Active: true},
-		{ID: "barrel_left", Kind: "firecracker_barrel", X: -4.5, Y: 0.5, Radius: 0.9, Active: true},
-		{ID: "barrel_right", Kind: "firecracker_barrel", X: 4.5, Y: 0.5, Radius: 0.9, Active: true},
+		{ID: "table_left", Kind: "table_up", X: -3.2, Y: -2.6, Radius: 1.1, HP: 90, MaxHP: 90, Active: true},
+		{ID: "table_right", Kind: "table_up", X: 3.2, Y: -2.6, Radius: 1.1, HP: 90, MaxHP: 90, Active: true},
+		{ID: "barrel_left", Kind: "firecracker_barrel", X: -4.8, Y: 0.8, Radius: 0.9, Active: true},
+		{ID: "barrel_right", Kind: "firecracker_barrel", X: 4.8, Y: 0.8, Radius: 0.9, Active: true},
 		{ID: "north_portal", Kind: "portal", X: 0.0, Y: 7.8, Radius: 1.6, Active: false},
 		{ID: "spirit_shop_npc", Kind: "spirit_shop", X: 0.0, Y: 0.0, Radius: 1.4, Active: false},
-		{ID: "fortune_altar", Kind: "fortune_altar", X: -4.2, Y: -3.2, Radius: 1.2, Active: false},
+		{ID: "fortune_altar", Kind: "fortune_altar", X: -4.2, Y: -3.6, Radius: 1.2, Active: false},
+		{ID: "room_chest", Kind: "chest_closed", X: 4.2, Y: -3.6, Radius: 1.2, Active: false},
 	}
 }
 
@@ -308,23 +355,30 @@ func (r *Room) JoinOrReconnect(ticket protocol.TicketPayload, conn *ws.Conn) (*P
 		return nil, fmt.Errorf("room %s is full", r.ID)
 	}
 	slot := len(r.Players)
+	hero := resolveHeroSpec(ticket.HeroID, slot)
 	p := &PlayerEntity{
-		AccountID:  ticket.AccountID,
-		Nickname:   ticket.Nickname,
-		SkinID:     ticket.SkinID,
-		PetID:      ticket.PetID,
-		X:          -3.0 + float64(slot)*2.0,
-		Y:          -6.5,
-		FacingX:    0,
-		FacingY:    1,
-		HP:         120,
-		MaxHP:      120,
-		WeaponIdx:  slot % len(WeaponCatalog),
-		WeaponTier: 1,
-		AutoAim:    true, // Mobile-friendly auto-aim enabled by default; manual aim overrides automatically
-		Connected:  true,
-		Conn:       conn,
-		Coins:      30, // Starter pocket coins for instant shop fun
+		AccountID:    ticket.AccountID,
+		Nickname:     ticket.Nickname,
+		HeroID:       hero.ID,
+		SkinID:       ticket.SkinID,
+		PetID:        ticket.PetID,
+		X:            -3.0 + float64(slot)*2.0,
+		Y:            -6.5,
+		FacingX:      0,
+		FacingY:      1,
+		HP:           hero.MaxHP,
+		MaxHP:        hero.MaxHP,
+		Shield:       hero.StartShield,
+		Blanks:       hero.StartBlanks,
+		Keys:         hero.StartKeys,
+		ShopDiscount: hero.ShopDiscount,
+		CoinMult:     hero.CoinMult,
+		WeaponIdx:    hero.WeaponIdx,
+		WeaponTier:   1,
+		AutoAim:      true, // Mobile-friendly auto-aim enabled by default; manual aim overrides automatically
+		Connected:    true,
+		Conn:         conn,
+		Coins:        30, // Starter pocket coins for instant shop fun
 	}
 	r.Players = append(r.Players, p)
 	if r.Status == "waiting" {
@@ -373,8 +427,29 @@ func (r *Room) ApplyInput(accountID string, in protocol.ClientInput) {
 	case "shop_seal":
 		r.handleShopSealLocked(p, in.SealRelicID)
 		return
+	case "shop_skip":
+		r.handleShopSkipLocked(p)
+		return
 	case "use_altar":
 		r.handleFortuneAltarLocked(p)
+		return
+	case "use_blank":
+		r.handleUseBlankLocked(p)
+		return
+	case "flip_table":
+		r.handleFlipTableLocked(p)
+		return
+	case "open_chest":
+		r.handleOpenChestLocked(p)
+		return
+	case "select_hero":
+		if h, ok := HeroCatalog[in.HeroID]; ok && r.Wave <= 1 {
+			p.HeroID = h.ID
+			p.WeaponIdx = h.WeaponIdx
+			p.ShopDiscount = h.ShopDiscount
+			p.CoinMult = h.CoinMult
+			r.emitEventLocked("shop", p.X, p.Y, p.Nickname+" 切换道友："+h.Name, 1)
+		}
 		return
 	case "next_room":
 		if r.Phase == "intermission" && r.PortalOpen {
@@ -413,18 +488,21 @@ func (r *Room) spawnWaveLocked(wave int) {
 	r.Bullets = r.Bullets[:0]
 	r.initArenaPropsLocked()
 
-	// Refresh Jade Shield relic & reposition alive players at south gate
+	// Refresh Jade Shield relic, replenish Blanks >= 2 per floor (EtG signature), & reposition alive players at south gate
 	for idx, p := range r.Players {
 		if hasRelic(p.Relics, "jade_shield") && !p.Downed {
-			p.Shield = 35
+			p.Shield = math.Max(p.Shield, 35)
 		}
 		if wave > 1 && !p.Downed {
+			if p.Blanks < 2 {
+				p.Blanks = 2
+			}
 			p.X = -3.0 + float64(idx)*2.0
 			p.Y = -6.8
 		}
 	}
 
-	// Room 5 is the multi-phase Boss encounter!
+	// Room 5 is the multi-phase Final Boss encounter!
 	if wave >= r.MaxWaves {
 		r.Phase = "boss"
 		r.NextSeqID++
@@ -449,10 +527,31 @@ func (r *Room) spawnWaveLocked(wave int) {
 		return
 	}
 
+	// Room 3 features Mid-Boss Clockwork Gilded Dancing Lion Automaton + escorts!
 	r.Phase = "combat"
-	// Squad HP scaling tuned via 10,000-run Monte Carlo balance audit so 2p/3p/4p all stay in healthy win band
 	squadHPScale := 0.62 + 0.24*float64(maxInt(1, len(r.Players)))
+	if wave == 3 {
+		r.NextSeqID++
+		midBossHP := math.Round(340.0 * (0.75 + 0.30*float64(maxInt(1, len(r.Players)))) * r.Template.EnemyHPScale)
+		r.Enemies = append(r.Enemies, &EnemyEntity{
+			ID:            fmt.Sprintf("midboss_%d", r.NextSeqID),
+			Archetype:     "gilded_gatling_lion",
+			Name:          "金锣舞狮机关将",
+			IsBoss:        true,
+			BossPhase:     1,
+			BossPatternCD: 2.4,
+			X:             0,
+			Y:             5.0,
+			HP:            midBossHP,
+			MaxHP:         midBossHP,
+			BaseSpeed:     3.0 * r.Template.EnemySpeedScale,
+		})
+		r.emitEventLocked("boss_phase", 0, 5.0, "紫霄中段守关：金锣舞狮机关将现身！", 1)
+	}
 	baseCount := int(math.Round(float64(2+wave) * r.Template.SpawnRateScale))
+	if wave == 3 {
+		baseCount = maxInt(2, baseCount-2)
+	}
 	if baseCount < 2 {
 		baseCount = 2
 	}
@@ -465,12 +564,29 @@ func (r *Room) spawnWaveLocked(wave int) {
 		name := "红灯傀儡"
 		hp := (82.0 + float64(wave)*14.0) * squadHPScale * r.Template.EnemyHPScale
 		spd := 3.5 * r.Template.EnemySpeedScale
+		canSplit := false
 		if i == 0 && wave >= 2 {
 			archetype = "wealth_guardian_elite"
 			name = "聚宝铜钱将"
 			hp = (165.0 + float64(wave)*25.0) * squadHPScale * r.Template.EnemyHPScale
 			spd = 4.0 * r.Template.EnemySpeedScale
+		} else if i == 1 && wave >= 1 {
+			archetype = "shotgun_bronze"
+			name = "铜钱散弹傀儡"
+			hp = (96.0 + float64(wave)*14.0) * squadHPScale * r.Template.EnemyHPScale
+			spd = 3.1 * r.Template.EnemySpeedScale
+		} else if i == 2 && wave >= 2 {
+			archetype = "slime_ingot"
+			name = "聚宝分身元宝怪"
+			hp = (88.0 + float64(wave)*12.0) * squadHPScale * r.Template.EnemyHPScale
+			spd = 3.6 * r.Template.EnemySpeedScale
+			canSplit = true
 		} else if i%2 == 1 && wave >= 3 {
+			archetype = "talisman_mage"
+			name = "八卦符阵法师"
+			hp = (98.0 + float64(wave)*12.0) * squadHPScale * r.Template.EnemyHPScale
+			spd = 3.4 * r.Template.EnemySpeedScale
+		} else if i%3 == 0 && wave >= 2 {
 			archetype = "firecracker_imp"
 			name = "爆竹童子"
 			hp = 92.0 * squadHPScale * r.Template.EnemyHPScale
@@ -480,6 +596,7 @@ func (r *Room) spawnWaveLocked(wave int) {
 			ID:        fmt.Sprintf("e_%d_%d", wave, r.NextSeqID),
 			Archetype: archetype,
 			Name:      name,
+			CanSplit:  canSplit,
 			X:         -8.0 + float64(i)*3.2,
 			Y:         5.2 + float64(i%2)*1.5,
 			HP:        hp,
@@ -495,12 +612,12 @@ func (r *Room) enterIntermissionLocked() {
 	r.IntermissionLeft = IntermissionTimeoutSec
 	r.Bullets = r.Bullets[:0]
 	for _, prop := range r.Props {
-		if prop.Kind == "portal" || prop.Kind == "spirit_shop" || prop.Kind == "fortune_altar" {
+		if prop.Kind == "portal" || prop.Kind == "spirit_shop" || prop.Kind == "fortune_altar" || prop.Kind == "chest_closed" {
 			prop.Active = true
 		}
 	}
 	r.generateShopOffersLocked(nil)
-	r.emitEventLocked("room_clear", 0, 2.0, fmt.Sprintf("「%s」已肃清！灵商铺开张", r.currentRoomNameLocked()), r.Wave)
+	r.emitEventLocked("room_clear", 0, 2.0, fmt.Sprintf("「%s」已肃清！灵商铺与聚宝宝箱已现", r.currentRoomNameLocked()), r.Wave)
 }
 
 func (r *Room) generateShopOffersLocked(sealed []string) {
@@ -550,6 +667,9 @@ func (r *Room) handleShopBuyLocked(p *PlayerEntity, itemID string) {
 				return
 			}
 			cost = 45 * p.WeaponTier
+		}
+		if p.ShopDiscount > 0 && p.ShopDiscount < 1.0 {
+			cost = maxInt(1, int(math.Round(float64(cost)*p.ShopDiscount)))
 		}
 		if p.Coins < cost {
 			return
@@ -625,6 +745,138 @@ func (r *Room) handleFortuneAltarLocked(p *PlayerEntity) {
 	r.FeverCombo += 3
 	r.FeverDecayLeft = FeverComboDecaySec
 	r.emitEventLocked("shop", altar.X, altar.Y, p.Nickname+" 祭献气血引动招财祭坛！+55铜钱", 55)
+}
+
+// handleShopSkipLocked allows skipping intermission shop once per floor for +20 bonus coins (Hades/Brotato/EtG style).
+func (r *Room) handleShopSkipLocked(p *PlayerEntity) {
+	if r.Phase != "intermission" || p.ShopSkippedWave == r.Wave {
+		return
+	}
+	p.ShopSkippedWave = r.Wave
+	p.Coins += 20
+	r.emitEventLocked("shop", p.X, p.Y, p.Nickname+" 跳过灵商铺 +20 铜钱", 20)
+}
+
+// handleUseBlankLocked triggers Enter the Gungeon's signature Blank (镇邪空响符):
+// destroys ALL enemy bullets on screen, knocks back & briefly exposes nearby enemies.
+func (r *Room) handleUseBlankLocked(p *PlayerEntity) {
+	if p.Downed || p.Blanks <= 0 {
+		return
+	}
+	p.Blanks--
+	cleared := 0
+	kept := r.Bullets[:0]
+	for _, b := range r.Bullets {
+		if b.OwnerType == "enemy" {
+			cleared++
+			continue
+		}
+		kept = append(kept, b)
+	}
+	r.Bullets = kept
+	for _, e := range r.Enemies {
+		dx, dy := e.X-p.X, e.Y-p.Y
+		d := math.Hypot(dx, dy)
+		if d < 9.0 {
+			if d < 0.01 {
+				dx, dy, d = 0, 1, 1
+			}
+			e.X = clampRange(e.X+(dx/d)*2.4, -ArenaHalfW+1.2, ArenaHalfW-1.2)
+			e.Y = clampRange(e.Y+(dy/d)*2.4, -ArenaHalfH+1.2, ArenaHalfH-1.2)
+			if e.Brain.ExposedLeft < 0.85 {
+				e.Brain.ExposedLeft = 0.85
+			}
+		}
+	}
+	r.emitEventLocked("blank", p.X, p.Y, fmt.Sprintf("%s 震响镇邪空响符！清空 %d 发弹幕", p.Nickname, cleared), cleared)
+}
+
+// handleFlipTableLocked triggers Enter the Gungeon's signature Table Flip cover mechanic.
+func (r *Room) handleFlipTableLocked(p *PlayerEntity) {
+	if p.Downed {
+		return
+	}
+	var best *PropEntity
+	bestD := 4.0
+	for _, prop := range r.Props {
+		if prop.Kind == "table_up" && prop.Active {
+			d := math.Hypot(prop.X-p.X, prop.Y-p.Y)
+			if d < bestD {
+				bestD = d
+				best = prop
+			}
+		}
+	}
+	if best == nil {
+		return
+	}
+	best.Kind = "table_flipped"
+	best.HP = 90
+	best.MaxHP = 90
+	r.emitEventLocked("table_flip", best.X, best.Y, p.Nickname+" 翻桌成盾！可挡敌弹", 90)
+}
+
+// handleOpenChestLocked opens the floor Fortune Treasure Chest with 1 Key (or 35 coins if 0 keys).
+func (r *Room) handleOpenChestLocked(p *PlayerEntity) {
+	if p.Downed {
+		return
+	}
+	var chest *PropEntity
+	for _, prop := range r.Props {
+		if prop.Kind == "chest_closed" && prop.Active {
+			chest = prop
+			break
+		}
+	}
+	if chest == nil {
+		return
+	}
+	if p.Keys > 0 {
+		p.Keys--
+	} else if p.Coins >= 35 {
+		p.Coins -= 35
+	} else {
+		return
+	}
+	chest.Kind = "chest_open"
+	p.Coins += 25
+	// Grant an unowned relic or weapon upgrade
+	granted := ""
+	for _, rel := range RelicPool {
+		if !hasRelic(p.Relics, rel.ID) {
+			p.Relics = append(p.Relics, rel.ID)
+			if rel.ID == "jade_shield" {
+				p.Shield = math.Max(p.Shield, 35)
+			}
+			granted = "法宝「" + rel.Name + "」"
+			break
+		}
+	}
+	if granted == "" && p.WeaponTier < 4 {
+		p.WeaponTier++
+		granted = fmt.Sprintf("武器升阶 T%d", p.WeaponTier)
+	}
+	if granted == "" {
+		p.Blanks++
+		granted = "镇邪空响符 +1"
+	}
+	r.emitEventLocked("chest", chest.X, chest.Y, p.Nickname+" 开启聚宝宝箱："+granted+" +25铜钱！", 25)
+}
+
+// activeWeaponSynergy checks Enter the Gungeon style Weapon x Relic hidden synergies.
+func activeWeaponSynergy(weaponID string, relics []string) (name string, dmgMult float64, extraPellets int, healOnHit float64) {
+	switch {
+	case weaponID == "rune_spirit_gun" && hasRelic(relics, "twin_coin"):
+		return "招财连珠共鸣", 1.25, 1, 0
+	case weaponID == "copper_coin_darts" && hasRelic(relics, "rapid_talisman"):
+		return "万钱骤雨共鸣", 1.15, 2, 0
+	case weaponID == "zixiao_thunder_rod" && hasRelic(relics, "synergy_amp"):
+		return "九霄天雷共鸣", 1.35, 0, 0
+	case weaponID == "qinglian_jade_bow" && hasRelic(relics, "vamp_ingot"):
+		return "青莲生息共鸣", 1.20, 0, 2.5
+	default:
+		return "", 1.0, 0, 0
+	}
 }
 
 // ExportSoloSuspendSnapshot exports a compact flat JSON suspend payload for mid-run solo save/resume.
@@ -804,6 +1056,42 @@ func (r *Room) stepPlayersLocked(dt float64) {
 		p.X = clampRange(p.X+p.VX*dt, -ArenaHalfW+1, ArenaHalfW-1)
 		p.Y = clampRange(p.Y+p.VY*dt, -ArenaHalfH+1, ArenaHalfH-1)
 
+		// Auto-collect floor pickups on walk-over (EtG Heart Peach / Jade Armor / Gold Key / Blank / Weapon Crate)
+		for _, prop := range r.Props {
+			if !prop.Active || math.Hypot(p.X-prop.X, p.Y-prop.Y) > 1.45 {
+				continue
+			}
+			switch prop.Kind {
+			case "pickup_heart":
+				if p.HP < p.MaxHP {
+					prop.Active = false
+					p.HP = math.Min(p.MaxHP, p.HP+30)
+					r.emitEventLocked("pickup", prop.X, prop.Y, p.Nickname+" 拾取仙桃 +30HP", 30)
+				}
+			case "pickup_armor":
+				prop.Active = false
+				p.Shield += 25
+				r.emitEventLocked("pickup", prop.X, prop.Y, p.Nickname+" 拾取护体玉甲 +25护盾", 25)
+			case "pickup_key":
+				prop.Active = false
+				p.Keys++
+				r.emitEventLocked("pickup", prop.X, prop.Y, p.Nickname+" 拾取招财金钥匙 +1", 1)
+			case "pickup_blank":
+				prop.Active = false
+				p.Blanks++
+				r.emitEventLocked("pickup", prop.X, prop.Y, p.Nickname+" 拾取镇邪空响符 +1", 1)
+			case "pickup_upgrade":
+				prop.Active = false
+				if p.WeaponTier < 4 {
+					p.WeaponTier++
+					r.emitEventLocked("pickup", prop.X, prop.Y, fmt.Sprintf("%s 拾取符匣武器升至 T%d！", p.Nickname, p.WeaponTier), p.WeaponTier)
+				} else {
+					p.Coins += 35
+					r.emitEventLocked("pickup", prop.X, prop.Y, p.Nickname+" 拾取满阶符匣 +35铜钱", 35)
+				}
+			}
+		}
+
 		// Rescue downed teammate
 		p.RescuingID = ""
 		if p.Input.Rescue && p.RollLeft <= 0 {
@@ -828,7 +1116,8 @@ func (r *Room) stepPlayersLocked(dt float64) {
 			w := WeaponCatalog[p.WeaponIdx%len(WeaponCatalog)]
 			cd := w.Cooldown
 			tierMult := 1.0 + 0.22*float64(maxInt(0, p.WeaponTier-1))
-			dmg := w.Damage * tierMult
+			_, synDmgMult, synExtraPellets, _ := activeWeaponSynergy(w.ID, p.Relics)
+			dmg := w.Damage * tierMult * synDmgMult
 			if hasRelic(p.Relics, "rapid_talisman") {
 				cd *= 0.80
 			}
@@ -853,7 +1142,7 @@ func (r *Room) stepPlayersLocked(dt float64) {
 			p.FacingX, p.FacingY = ax/an, ay/an
 			baseAngle := math.Atan2(p.FacingY, p.FacingX)
 
-			pellets := w.Pellets
+			pellets := w.Pellets + synExtraPellets
 			if hasRelic(p.Relics, "twin_coin") {
 				pellets++
 			}
@@ -952,19 +1241,44 @@ func (r *Room) stepEnemiesLocked(dt float64) {
 		e.X = clampRange(e.X+dec.MoveVX*dt, -ArenaHalfW+1.2, ArenaHalfW-1.2)
 		e.Y = clampRange(e.Y+dec.MoveVY*dt, -ArenaHalfH+1.2, ArenaHalfH-1.2)
 		if dec.ShouldFire {
-			r.NextSeqID++
-			r.Bullets = append(r.Bullets, &BulletEntity{
-				ID:        fmt.Sprintf("be_%d", r.NextSeqID),
-				OwnerType: "enemy",
-				OwnerID:   e.ID,
-				Element:   "fire",
-				X:         e.X,
-				Y:         e.Y,
-				VX:        math.Cos(dec.AimAngle) * dec.BulletSpd,
-				VY:        math.Sin(dec.AimAngle) * dec.BulletSpd,
-				Damage:    15,
-				TTL:       2.4,
-			})
+			switch e.Archetype {
+			case "shotgun_bronze":
+				// 5-pellet bronze coin shotgun fan (EtG Shotgun Kin)
+				for k := -2; k <= 2; k++ {
+					r.NextSeqID++
+					ang := dec.AimAngle + float64(k)*0.16
+					r.Bullets = append(r.Bullets, &BulletEntity{
+						ID: fmt.Sprintf("be_%d", r.NextSeqID), OwnerType: "enemy", OwnerID: e.ID, Element: "metal",
+						X: e.X, Y: e.Y, VX: math.Cos(ang) * (dec.BulletSpd * 0.90), VY: math.Sin(ang) * (dec.BulletSpd * 0.90),
+						Damage: 12, TTL: 2.2,
+					})
+				}
+			case "talisman_mage":
+				// 3-way Bagua talisman fan (EtG Gun Cultist / Mage)
+				for k := -1; k <= 1; k++ {
+					r.NextSeqID++
+					ang := dec.AimAngle + float64(k)*0.22
+					r.Bullets = append(r.Bullets, &BulletEntity{
+						ID: fmt.Sprintf("be_%d", r.NextSeqID), OwnerType: "enemy", OwnerID: e.ID, Element: "thunder",
+						X: e.X, Y: e.Y, VX: math.Cos(ang) * (dec.BulletSpd * 0.95), VY: math.Sin(ang) * (dec.BulletSpd * 0.95),
+						Damage: 13, TTL: 2.5,
+					})
+				}
+			default:
+				r.NextSeqID++
+				r.Bullets = append(r.Bullets, &BulletEntity{
+					ID:        fmt.Sprintf("be_%d", r.NextSeqID),
+					OwnerType: "enemy",
+					OwnerID:   e.ID,
+					Element:   "fire",
+					X:         e.X,
+					Y:         e.Y,
+					VX:        math.Cos(dec.AimAngle) * dec.BulletSpd,
+					VY:        math.Sin(dec.AimAngle) * dec.BulletSpd,
+					Damage:    15,
+					TTL:       2.4,
+				})
+			}
 		}
 	}
 }
@@ -1066,6 +1380,16 @@ func (r *Room) stepBulletsLocked(dt float64) {
 				hitProp = true
 				break
 			}
+			if prop.Kind == "table_flipped" && b.OwnerType == "enemy" && math.Hypot(b.X-prop.X, b.Y-prop.Y) < prop.Radius+0.25 {
+				prop.HP -= b.Damage
+				if prop.HP <= 0 {
+					prop.HP = 0
+					prop.Active = false
+					r.emitEventLocked("table_flip", prop.X, prop.Y, "红木供桌盾已碎裂！", 0)
+				}
+				hitProp = true
+				break
+			}
 			if prop.Kind == "firecracker_barrel" && math.Hypot(b.X-prop.X, b.Y-prop.Y) < prop.Radius {
 				prop.Active = false
 				hitProp = true
@@ -1123,8 +1447,14 @@ func (r *Room) stepBulletsLocked(dt float64) {
 						e.ElementMarkLeft = 4.0
 					}
 					e.HP -= dmg
+					if shooter := r.findPlayerLocked(b.OwnerID); shooter != nil {
+						w := WeaponCatalog[shooter.WeaponIdx%len(WeaponCatalog)]
+						if _, _, _, healOnHit := activeWeaponSynergy(w.ID, shooter.Relics); healOnHit > 0 && !shooter.Downed {
+							shooter.HP = math.Min(shooter.MaxHP, shooter.HP+healOnHit)
+						}
+					}
 					if e.HP <= 0 {
-						r.onEnemyKilledLocked(b.OwnerID)
+						r.onEnemyKilledEntityLocked(e, b.OwnerID)
 					}
 					hit = true
 					break
@@ -1195,12 +1525,63 @@ func (r *Room) detonateFirecrackerBarrelLocked(x, y float64, triggerAccountID st
 	})
 }
 
+func (r *Room) onEnemyKilledEntityLocked(e *EnemyEntity, killerID string) {
+	r.onEnemyKilledLocked(killerID)
+	if e == nil {
+		return
+	}
+	// Golden Ingot Slime splits into 2 mini imps once on death (EtG Blobulon)
+	if e.CanSplit {
+		e.CanSplit = false
+		for i := 0; i < 2; i++ {
+			r.NextSeqID++
+			r.Enemies = append(r.Enemies, &EnemyEntity{
+				ID:        fmt.Sprintf("e_split_%d", r.NextSeqID),
+				Archetype: "slime_ingot",
+				Name:      "迷你元宝怪",
+				CanSplit:  false,
+				X:         clampRange(e.X+float64(i*2-1)*1.1, -ArenaHalfW+1.2, ArenaHalfW-1.2),
+				Y:         clampRange(e.Y, -ArenaHalfH+1.2, ArenaHalfH-1.2),
+				HP:        36.0 * r.Template.EnemyHPScale,
+				MaxHP:     36.0 * r.Template.EnemyHPScale,
+				BaseSpeed: 4.3 * r.Template.EnemySpeedScale,
+			})
+		}
+		r.emitEventLocked("crit", e.X, e.Y, "元宝怪分裂！", 2)
+		return
+	}
+	// Drop EtG floor pickups (guaranteed on Boss/Elite, 28% on regular enemies)
+	dropChance := 0.28
+	if e.IsBoss || e.Archetype == "wealth_guardian_elite" {
+		dropChance = 1.0
+	}
+	if r.RNG.Float64() <= dropChance {
+		pool := []string{"pickup_heart", "pickup_armor", "pickup_key", "pickup_blank", "pickup_upgrade"}
+		kind := pool[r.RNG.Intn(len(pool))]
+		if e.IsBoss {
+			kind = "pickup_upgrade"
+		}
+		r.NextSeqID++
+		r.Props = append(r.Props, &PropEntity{
+			ID:     fmt.Sprintf("drop_%d", r.NextSeqID),
+			Kind:   kind,
+			X:      e.X,
+			Y:      e.Y,
+			Radius: 0.75,
+			Active: true,
+		})
+	}
+}
+
 func (r *Room) onEnemyKilledLocked(killerID string) {
 	if p := r.findPlayerLocked(killerID); p != nil {
 		p.Kills++
 		coinGain := 15
 		if r.FeverLeft > 0 {
 			coinGain = 24
+		}
+		if p.CoinMult > 0 {
+			coinGain = int(math.Round(float64(coinGain) * p.CoinMult))
 		}
 		p.Coins += coinGain
 		if hasRelic(p.Relics, "vamp_ingot") && !p.Downed {
@@ -1334,11 +1715,23 @@ func (r *Room) currentRoomNameLocked() string {
 	return RoomNames[idx]
 }
 
+func (r *Room) currentFloorBgKeyLocked() string {
+	idx := r.Wave - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(FloorBgKeys) {
+		idx = len(FloorBgKeys) - 1
+	}
+	return FloorBgKeys[idx]
+}
+
 func (r *Room) buildSnapshotLocked() protocol.RoomSnapshot {
 	snap := protocol.RoomSnapshot{
 		Type:             "snapshot",
 		RoomID:           r.ID,
 		RoomName:         r.currentRoomNameLocked(),
+		FloorBgKey:       r.currentFloorBgKeyLocked(),
 		TemplateCode:     r.Template.Code,
 		Tick:             r.Tick,
 		Wave:             r.Wave,
@@ -1362,6 +1755,7 @@ func (r *Room) buildSnapshotLocked() protocol.RoomSnapshot {
 	}
 	for _, p := range r.Players {
 		w := WeaponCatalog[p.WeaponIdx%len(WeaponCatalog)]
+		synName, _, _, _ := activeWeaponSynergy(w.ID, p.Relics)
 		cdRatio := clampRange(p.RollCooldown/DodgeCooldownSec, 0, 1)
 		snap.Players = append(snap.Players, protocol.PlayerView{
 			AccountID:         p.AccountID,
@@ -1385,8 +1779,13 @@ func (r *Room) buildSnapshotLocked() protocol.RoomSnapshot {
 			RescueProgress:    round2(clampRange(p.RescueProgress/RescueDurationSec, 0, 1)),
 			Connected:         p.Connected,
 			AutoAim:           p.AutoAim,
+			HeroID:            p.HeroID,
 			SkinID:            p.SkinID,
 			PetID:             p.PetID,
+			Blanks:            p.Blanks,
+			Keys:              p.Keys,
+			ActiveSynergy:     synName,
+			ShopDiscount:      p.ShopDiscount,
 			Relics:            append([]string(nil), p.Relics...),
 			Kills:             p.Kills,
 			Coins:             p.Coins,
@@ -1428,6 +1827,8 @@ func (r *Room) buildSnapshotLocked() protocol.RoomSnapshot {
 			X:      pr.X,
 			Y:      pr.Y,
 			Radius: pr.Radius,
+			HP:     round2(pr.HP),
+			MaxHP:  pr.MaxHP,
 			Active: pr.Active,
 		})
 	}
