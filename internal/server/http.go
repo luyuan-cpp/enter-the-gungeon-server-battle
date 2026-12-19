@@ -122,9 +122,30 @@ func (s *BattleServer) Handler() http.Handler {
 		mux.Handle("/art/", http.StripPrefix("/art/", http.FileServer(http.Dir(s.cfg.ArtDir))))
 	}
 	if s.cfg.WebClientDir != "" {
-		mux.Handle("/", http.FileServer(http.Dir(s.cfg.WebClientDir)))
+		fs := http.FileServer(http.Dir(s.cfg.WebClientDir))
+		mux.Handle("/", withUnityWebGLHeaders(fs))
 	}
 	return s.withCORSAndRateLimit(mux)
+}
+
+func withUnityWebGLHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.ToLower(r.URL.Path)
+		if strings.HasSuffix(p, ".br") {
+			w.Header().Set("Content-Encoding", "br")
+			switch {
+			case strings.HasSuffix(p, ".wasm.br"):
+				w.Header().Set("Content-Type", "application/wasm")
+			case strings.HasSuffix(p, ".js.br"):
+				w.Header().Set("Content-Type", "application/javascript")
+			case strings.HasSuffix(p, ".data.br"):
+				w.Header().Set("Content-Type", "application/octet-stream")
+			}
+		} else if strings.HasSuffix(p, ".wasm") {
+			w.Header().Set("Content-Type", "application/wasm")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *BattleServer) withCORSAndRateLimit(next http.Handler) http.Handler {
